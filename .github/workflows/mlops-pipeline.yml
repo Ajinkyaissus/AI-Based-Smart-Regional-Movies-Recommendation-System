@@ -1,0 +1,98 @@
+name: MLOps Continuous Training & Evaluation Pipeline
+
+on:
+  schedule:
+    # Run every Sunday at midnight UTC for scheduled retraining
+    - cron: '0 0 * * 0'
+  workflow_dispatch:
+    inputs:
+      model_version:
+        description: 'Semantic Version for Model (e.g. 1.1.0)'
+        required: false
+        default: 'auto'
+      data_source:
+        description: 'Data ingestion source (auto, csv, seed, tmdb)'
+        required: true
+        default: 'auto'
+        type: choice
+        options:
+          - auto
+          - csv
+          - seed
+          - tmdb
+      strict_quality_gate:
+        description: 'Fail workflow if Quality Gate metrics are not met'
+        required: true
+        default: true
+        type: boolean
+  push:
+    paths:
+      - 'data/**'
+      - 'mlops/**'
+
+jobs:
+  train-and-evaluate:
+    name: Model Retraining & Evaluation Gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+          pip install pytest
+
+      - name: Validate Dataset
+        run: |
+          python -c "
+          from mlops.data_validation import validate_dataframe
+          from mlops.dataset_generator import ensure_seed_dataset_file, get_seed_dataset
+          from mlops.config import DATA_DIR
+          import pandas as pd
+          csv_path = DATA_DIR / 'sample_movies.csv'
+          ensure_seed_dataset_file(csv_path)
+          df = pd.read_csv(csv_path)
+          is_valid, report = validate_dataframe(df)
+          print('Dataset validation report:', report)
+          if not is_valid:
+              raise SystemExit('Dataset schema validation failed!')
+          "
+
+      - name: Execute MLOps Training Pipeline
+        id: train
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY || '8878878698d6b72276c83cdea3ba0758' }}
+        run: |
+          VERSION="${{ github.event.inputs.model_version }}"
+          if [ -z "$VERSION" ] || [ "$VERSION" = "auto" ]; then
+            VERSION="run-${{ github.run_number }}"
+          fi
+          SOURCE="${{ github.event.inputs.data_source || 'auto' }}"
+          echo "Training model version: $VERSION from source: $SOURCE"
+          python -m mlops.pipeline --version "$VERSION" --source "$SOURCE" --strict
+
+      - name: Run Model Quality Gate Checks
+        run: |
+          python -m mlops.evaluate --strict
+
+      - name: Generate MLOps Summary Report
+        run: |
+          echo "### 🎬 CineMatch MLOps Pipeline Run" >> $GITHUB_STEP_SUMMARY
+          echo "✅ **Status:** Completed Successfully" >> $GITHUB_STEP_SUMMARY
+          echo "📊 **Model Registry Metadata:**" >> $GITHUB_STEP_SUMMARY
+          cat models/registry/latest/model_metadata.json >> $GITHUB_STEP_SUMMARY
+
+      - name: Archive Model Registry Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: registered-ml-model-artifacts
+          path: models/registry/
+          retention-days: 30

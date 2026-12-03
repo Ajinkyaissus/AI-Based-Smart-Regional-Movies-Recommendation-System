@@ -1,0 +1,59 @@
+name: CD & Docker Build Pipeline
+
+on:
+  push:
+    branches: [ master, main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  docker-build-test:
+    name: Build & Smoke Test Docker Containers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: actions/setup-buildx-action@v3
+
+      - name: Build Backend Docker Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile
+          tags: cinematch-backend:latest
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build Frontend Docker Image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: Dockerfile.frontend
+          tags: cinematch-frontend:latest
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke Test Backend Container Boot & Healthcheck
+        run: |
+          docker run -d --name test-backend -p 5000:5000 cinematch-backend:latest
+          echo "Waiting for container to warm up..."
+          sleep 10
+          
+          # Query health endpoint
+          HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:5000/api/health)
+          echo "Healthcheck response status: $HTTP_STATUS"
+          if [ "$HTTP_STATUS" -ne 200 ]; then
+            echo "Healthcheck failed with status $HTTP_STATUS"
+            docker logs test-backend
+            exit 1
+          fi
+
+          echo "Querying recommendations API..."
+          curl -f "http://localhost:5000/api/recommend?title=Interstellar" || exit 1
+          docker stop test-backend
+          docker rm test-backend
+          echo "Backend container smoke test passed!"

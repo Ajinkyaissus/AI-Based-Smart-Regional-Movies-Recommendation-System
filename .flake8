@@ -1,0 +1,4 @@
+[flake8]
+max-line-length = 125
+exclude = .venv,backend/venv,venv,__pycache__,.git,.pytest_cache
+ignore = E501,W503,E203,E221,E241

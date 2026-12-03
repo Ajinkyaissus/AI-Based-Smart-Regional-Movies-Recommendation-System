@@ -9,15 +9,18 @@ __pycache__/
 *.py[cod]
 *$py.class
 
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+.coverage.*
+
 # Large Datasets / Local Databases
 *.pkl
-*.csv
-*.json
-*.log
 backend/movie_db_basic.pkl
 backend/movie_db_basic_v2.pkl
 backend/movie_db_enriched.pkl
 backend/movie_db_enriched_v2.pkl
 backend/server.log
 backend/server_err.log
-data/
+

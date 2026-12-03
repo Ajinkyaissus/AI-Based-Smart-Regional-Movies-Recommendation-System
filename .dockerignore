@@ -1,0 +1,28 @@
+# Git
+.git
+.gitignore
+
+# Python virtual environments & bytecode
+.venv/
+venv/
+ENV/
+env/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Logs & temp files
+*.log
+backend/*.log
+server.log
+server_err.log
+
+# Raw OS files
+.DS_Store
+Thumbs.db

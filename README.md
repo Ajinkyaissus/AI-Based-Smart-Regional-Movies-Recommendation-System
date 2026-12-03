@@ -115,11 +115,25 @@ Open your browser and navigate to http://localhost:3000.
 
 ⚙️ REST API Endpoints
 Method	Endpoint	Query Parameters	Description
+GET	/api/health	None	DevOps healthcheck probe reporting status, uptime, and model version.
+GET	/api/metrics	None	MLOps observability metrics reporting catalog size, matrix dimensions, and evaluation scores.
 GET	/api/status	None	Returns the initialization state and total movie index count.
 GET	/api/recommend	title (str), lang (str), n (int)	Main recommendation endpoint. Evaluates query similarity.
 GET	/api/recommend-by-url	url (str), lang (str), n (int)	Extracts platform context, queries details, and returns matches.
 GET	/api/search	q (str)	Real-time typo-tolerant autocomplete lookup.
 GET	/api/languages	None	Retrieves list of active languages available in the model.
+
+🔄 MLOps & DevOps Automation
+This project includes a complete end-to-end MLOps & DevOps architecture:
+- 🧪 **Automated Testing Suite:** 24 unit, integration, and model quality tests (`pytest tests/`).
+- 🤖 **Continuous Training (CT) Pipeline:** Automated data schema validation, feature engineering, TF-IDF model training, and Model Registry artifact versioning (`mlops/pipeline.py`).
+- 🎯 **Model Quality Gate:** Quantitative gate checking catalog coverage, genre coherence, and self-similarity (`mlops/evaluate.py`).
+- 🐳 **Docker Multi-Container Stack:** Production-ready `Dockerfile`, `Dockerfile.frontend` (Nginx reverse proxy), and `docker-compose.yml`.
+- ⚡ **CI/CD Automation:** GitHub Actions workflows for continuous integration (`ci.yml`), automated model training (`mlops-pipeline.yml`), and container build/deployment (`deploy.yml`).
+- 🛠️ **Unified CLI:** `python run_pipeline.py [full-cycle | lint | test | validate-data | train | evaluate]`.
+
+For complete details and architectural diagrams, see [MLOPS_DEVOPS_GUIDE.md](file:///e:/project/MLOPS_DEVOPS_GUIDE.md).
+
 👥 Credits & Acknowledgments
 Data Source: Metadata and movie posters supplied by The Movie Database (TMDb) API.
 Built as part of the Group Project.

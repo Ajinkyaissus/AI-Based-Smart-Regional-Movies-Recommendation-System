@@ -5,7 +5,7 @@
 #   Phase 2 = Enriched (background, adds Director>Genre>Cast>Keywords)
 # ============================================================
 
-from flask import Flask, request, jsonify
+from flask import Flask, request, jsonify, send_from_directory
 from flask_cors import CORS
 import requests
 import pandas as pd
@@ -21,8 +21,27 @@ from rapidfuzz import process as rfuzz
 import warnings
 warnings.filterwarnings('ignore')
 
+import sys
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+try:
+    from mlops.registry import ModelRegistry
+except Exception:
+    ModelRegistry = None
+
+SERVER_START_TIME = time.time()
+
 app = Flask(__name__)
 CORS(app)
+
+
+@app.after_request
+def add_pna_headers(response):
+    """Allow Private Network Access from HTTPS origins (e.g., GitHub Pages) to localhost."""
+    response.headers.setdefault("Access-Control-Allow-Private-Network", "true")
+    return response
 
 TMDB_API_KEY = "8878878698d6b72276c83cdea3ba0758"
 BASE_URL      = "https://api.tmdb.org/3"
@@ -161,14 +180,32 @@ def compute_tfidf(tags_series, max_features=10000):
 def build_basic_engine():
     global df, cosine_sim, engine_phase
 
+    with _lock:
+        if engine_phase != "not_ready" and df is not None and cosine_sim is not None:
+            return
+
+    # 1. Try loading from MLOps Model Registry
+    if ModelRegistry is not None:
+        try:
+            reg = ModelRegistry()
+            latest = reg.load_latest_model()
+            if latest and latest.get("df") is not None and latest.get("cosine_sim") is not None:
+                with _lock:
+                    df, cosine_sim, engine_phase = latest["df"], latest["cosine_sim"], "enriched"
+                print(f"[MLOps Registry] Successfully loaded registered model! {len(df)} movies indexed.")
+                return
+        except Exception as e:
+            print(f"[MLOps Registry] Note: could not load from registry: {e}")
+
     # Load enriched cache if already done
     if os.path.exists(ENRICHED_PKL):
         print("Loading ENRICHED cache (director-aware)...")
         try:
             with open(ENRICHED_PKL, 'rb') as f:
                 data = pickle.load(f)
+            loaded_df = pd.DataFrame(data['df_records']) if 'df_records' in data else data['df']
             with _lock:
-                df, cosine_sim, engine_phase = data['df'], data['cosine_sim'], "enriched"
+                df, cosine_sim, engine_phase = loaded_df, data['cosine_sim'], "enriched"
             print(f"Enriched engine ready! {len(df)} movies.")
             return  # No need for Phase 2
         except Exception as e:
@@ -180,8 +217,9 @@ def build_basic_engine():
         try:
             with open(BASIC_PKL, 'rb') as f:
                 data = pickle.load(f)
+            loaded_df = pd.DataFrame(data['df_records']) if 'df_records' in data else data['df']
             with _lock:
-                df, cosine_sim, engine_phase = data['df'], data['cosine_sim'], "basic"
+                df, cosine_sim, engine_phase = loaded_df, data['cosine_sim'], "basic"
             print(f"Basic engine ready! {len(df)} movies. Enriching in background...")
             threading.Thread(target=build_enriched_engine, daemon=True).start()
             return
@@ -299,7 +337,76 @@ def build_enriched_engine():
 
 @app.route('/')
 def home():
+    accept = request.headers.get('Accept', '')
+    if 'text/html' in accept:
+        index_file = os.path.join(PROJECT_ROOT, 'index.html')
+        if os.path.exists(index_file):
+            return send_from_directory(PROJECT_ROOT, 'index.html')
     return jsonify({"status": "CineMatch API is running!"})
+
+
+@app.route('/app')
+@app.route('/index.html')
+def serve_index():
+    return send_from_directory(PROJECT_ROOT, 'index.html')
+
+
+@app.route('/api/health', methods=['GET'])
+def health_check():
+    """DevOps healthcheck probe for Docker, Kubernetes, and monitoring."""
+    with _lock:
+        phase = engine_phase
+        is_ready = phase != "not_ready" and df is not None
+        count = len(df) if df is not None else 0
+
+    uptime_sec = round(time.time() - SERVER_START_TIME, 1)
+
+    meta = None
+    if ModelRegistry is not None:
+        try:
+            meta = ModelRegistry().get_latest_metadata()
+        except Exception:
+            pass
+
+    status_code = 200 if is_ready else 503
+    return jsonify({
+        "status": "healthy" if is_ready else "initializing",
+        "ready": is_ready,
+        "phase": phase,
+        "movies_loaded": count,
+        "uptime_seconds": uptime_sec,
+        "model_version": meta.get("model_version") if meta else "legacy",
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }), status_code
+
+
+@app.route('/api/metrics', methods=['GET'])
+def get_metrics():
+    """MLOps and DevOps metrics reporting endpoint."""
+    with _lock:
+        count = len(df) if df is not None else 0
+        phase = engine_phase
+        features_dim = cosine_sim.shape if cosine_sim is not None else None
+
+    meta = None
+    if ModelRegistry is not None:
+        try:
+            meta = ModelRegistry().get_latest_metadata()
+        except Exception:
+            pass
+
+    return jsonify({
+        "system": {
+            "uptime_seconds": round(time.time() - SERVER_START_TIME, 1),
+            "status": "operational",
+        },
+        "ml_model": {
+            "phase": phase,
+            "catalog_size": count,
+            "similarity_matrix_shape": list(features_dim) if features_dim else [],
+            "metadata": meta or {},
+        }
+    })
 
 
 @app.route('/api/status', methods=['GET'])
@@ -563,7 +670,29 @@ def recommend_by_url():
 # STARTUP
 # ============================================================
 
+# Auto-initialize engine on module import so WSGI servers (e.g. Gunicorn) are ready immediately
+if os.environ.get("SKIP_AUTO_INIT") != "1":
+    build_basic_engine()
+
 if __name__ == '__main__':
     build_basic_engine()
-    print("\nStarting Flask server on http://localhost:5000")
-    app.run(debug=False, host='0.0.0.0', port=5000)
+    preferred_port = int(os.environ.get("PORT", 5000))
+    port = preferred_port
+
+    # Verify if preferred port is already bound
+    import socket
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(('0.0.0.0', port))
+        sock.close()
+    except OSError:
+        fallback_port = 5005
+        print(f"\n[Port In Use] Port {port} is occupied by another process. Auto-switching to port {fallback_port}...")
+        port = fallback_port
+
+    print(f"\n==================================================")
+    print(f" CineMatch AI Server running at:")
+    print(f"  Web Interface: http://localhost:{port}/")
+    print(f"  API Health:    http://localhost:{port}/api/health")
+    print(f"==================================================")
+    app.run(debug=False, host='0.0.0.0', port=port)

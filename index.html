@@ -649,7 +649,46 @@
 </footer>
 
 <script>
-  const BACKEND_URL = 'http://localhost:5000';
+  let BACKEND_URL = window.location.origin;
+
+  async function resolveBackend() {
+    // 0. Allow explicit ?api=https://... override (useful with tunnels like cloudflared/ngrok on GitHub Pages)
+    const params = new URLSearchParams(window.location.search);
+    const apiOverride = params.get('api');
+    if (apiOverride) {
+      BACKEND_URL = apiOverride.replace(/\/+$/, '');
+      return BACKEND_URL;
+    }
+    // 1. Prefer same-origin (works for Nginx reverse proxy on port 80 and direct Flask serving on 5000/5005)
+    if (window.location.protocol.startsWith('http')) {
+      try {
+        const resp = await fetch(`${window.location.origin}/api/health`, { signal: AbortSignal.timeout(800) });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data.status === 'healthy' || data.ready !== undefined) {
+            BACKEND_URL = window.location.origin;
+            return BACKEND_URL;
+          }
+        }
+      } catch (e) {}
+    }
+    // 2. Fallback to local backend ports (e.g. when opening index.html via file:// or http.server 8000)
+    for (const port of [5000, 5005, 5001]) {
+      try {
+        const resp = await fetch(`http://localhost:${port}/api/health`, { signal: AbortSignal.timeout(600) });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data.status === 'healthy' || data.ready !== undefined) {
+            BACKEND_URL = `http://localhost:${port}`;
+            return BACKEND_URL;
+          }
+        }
+      } catch (e) {}
+    }
+    BACKEND_URL = 'http://localhost:5000';
+    return BACKEND_URL;
+  }
+
   let currentBrowsePage = 1;
   let currentBrowseLang = 'All';
   let totalBrowsePages = 1;
@@ -657,6 +696,7 @@
   let hasInitialLoaded = false;
 
   window.addEventListener('load', async () => {
+    await resolveBackend();
     let timerSeconds = 0;
     const statusBar = document.getElementById('statusBar');
     statusBar.style.display = 'block';
